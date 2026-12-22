@@ -9,7 +9,7 @@ import UserNotifications
 final class StatusModel: ObservableObject {
     @Published private(set) var status: DaemonStatus?
     @Published private(set) var reachable = false
-    @Published private(set) var rates: [String: (rx: Double, tx: Double)] = [:]
+    @Published private(set) var rates: [String: DeviceTraffic.Rate] = [:]
     @Published private(set) var configuration: DaemonConfiguration?
     @Published private(set) var benchmark: BenchmarkResult?
     @Published private(set) var benchmarkRunning = false
@@ -18,8 +18,7 @@ final class StatusModel: ObservableObject {
 
     private var connection: NSXPCConnection?
     private var timer: Timer?
-    private var lastSample: (time: Date, counters: [String: (rx: UInt64, tx: UInt64)])?
-    private var knownDevices: Set<String>?
+    private var traffic = DeviceTraffic()
 
     private static let activeInterval: TimeInterval = 2
     private static let idleInterval: TimeInterval = 30
@@ -44,7 +43,6 @@ final class StatusModel: ObservableObject {
 
     init() {
         setEnabled(true)
-        refresh()
         fetchConfiguration()
         restartTimer(interval: currentIdleInterval)
     }
@@ -94,10 +92,11 @@ final class StatusModel: ObservableObject {
                     self.reachable = false
                     return
                 }
-                self.reachable = true
-                self.updateRates(with: status)
-                self.notifyNewDevices(in: status)
-                self.status = status
+                if !self.reachable { self.reachable = true }
+                if let rates = self.traffic.sample(status.devices, onConnect: self.notifyNewDevice), rates != self.rates {
+                    self.rates = rates
+                }
+                if self.status != status { self.status = status }
             }
         }
     }
@@ -116,7 +115,8 @@ final class StatusModel: ObservableObject {
         proxy()?.fetchConfiguration { [weak self] data in
             Task { @MainActor in
                 guard let self, let data else { return }
-                self.configuration = try? JSONDecoder().decode(DaemonConfiguration.self, from: data)
+                let config = try? JSONDecoder().decode(DaemonConfiguration.self, from: data)
+                if self.configuration != config { self.configuration = config }
             }
         }
     }
@@ -169,41 +169,50 @@ final class StatusModel: ObservableObject {
         }
     }
 
-    private func notifyNewDevices(in status: DaemonStatus) {
-        let ids = Set(status.devices.map(\.id))
-        defer { knownDevices = ids }
-        guard let known = knownDevices else { return }
+    private func notifyNewDevice(_ device: DaemonStatus.Device) {
         guard notifiesOnConnect else { return }
-        for device in status.devices where !known.contains(device.id) {
-            let content = UNMutableNotificationContent()
-            content.title = L(.notifyConnectedTitle)
-            content.body = device.name
-            let request = UNNotificationRequest(
-                identifier: "connect-\(device.id)-\(Date().timeIntervalSince1970)",
-                content: content,
-                trigger: nil
-            )
-            UNUserNotificationCenter.current().add(request)
-        }
+        let content = UNMutableNotificationContent()
+        content.title = L(.notifyConnectedTitle)
+        content.body = device.name
+        let request = UNNotificationRequest(
+            identifier: "connect-\(device.id)-\(Date().timeIntervalSince1970)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
+    }
+}
+
+struct DeviceTraffic {
+    struct Rate: Equatable {
+        let rx: Double
+        let tx: Double
     }
 
-    private func updateRates(with status: DaemonStatus) {
-        let now = Date()
+    private var last: (time: Date, counters: [String: (rx: UInt64, tx: UInt64)])?
+
+    mutating func sample(
+        _ devices: [DaemonStatus.Device],
+        at now: Date = Date(),
+        onConnect: (DaemonStatus.Device) -> Void
+    ) -> [String: Rate]? {
+        let elapsed = last.map { now.timeIntervalSince($0.time) } ?? 0
+        let measureRates = elapsed > 0.2
         var counters: [String: (rx: UInt64, tx: UInt64)] = [:]
-        for device in status.devices {
+        var rates: [String: Rate] = [:]
+        for device in devices {
             counters[device.id] = (device.rxBytes, device.txBytes)
+            guard let last else { continue }
+            guard let previous = last.counters[device.id] else {
+                onConnect(device)
+                continue
+            }
+            guard measureRates else { continue }
+            let rx = device.rxBytes >= previous.rx ? device.rxBytes - previous.rx : 0
+            let tx = device.txBytes >= previous.tx ? device.txBytes - previous.tx : 0
+            rates[device.id] = Rate(rx: Double(rx) / elapsed, tx: Double(tx) / elapsed)
         }
-        defer { lastSample = (now, counters) }
-        guard let last = lastSample else { return }
-        let elapsed = now.timeIntervalSince(last.time)
-        guard elapsed > 0.2 else { return }
-        var newRates: [String: (rx: Double, tx: Double)] = [:]
-        for (name, current) in counters {
-            guard let previous = last.counters[name] else { continue }
-            let rx = Double(current.rx >= previous.rx ? current.rx - previous.rx : 0) / elapsed
-            let tx = Double(current.tx >= previous.tx ? current.tx - previous.tx : 0) / elapsed
-            newRates[name] = (rx, tx)
-        }
-        rates = newRates
+        last = (now, counters)
+        return measureRates ? rates : nil
     }
 }

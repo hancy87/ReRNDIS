@@ -180,6 +180,7 @@ actor DeviceSession {
         phase = .tornDown
         networkSetupTask?.cancel()
         dataPath?.stop()
+        await networkSetupTask?.value
         backend?.detach()
         if wasUp {
             await controlSession.halt()

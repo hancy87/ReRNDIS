@@ -48,6 +48,18 @@ Check connection status:
 rerndisctl status
 ```
 
+## Network priority
+
+With USB tethering enabled, open the ReRNDIS menu and choose **Network priority**.
+If the menu offers a driver update, install it first. Updating briefly interrupts tethering.
+
+- **Automatic** keeps the macOS service order and uses USB when there is no other IPv4 default route.
+- **Prefer USB** gives the preferred USB device first priority once it has a DHCP router. Click a device in the list to select it.
+- **USB as backup** gives USB devices last priority, so another available connection takes precedence.
+
+**Current IPv4 route** shows the default interface, even when it differs from the requested priority.
+This does not test internet reachability. The daemon saves your choice and removes temporary priorities on disconnect.
+
 ## Uninstall
 
 ```sh

@@ -15,6 +15,16 @@
 "interface.placeholder" = "仮想インターフェイス";
 "rates.format" = "受信 %@ · 送信 %@";
 
+"settings.priority" = "ネットワーク優先順位";
+"priority.automatic" = "自動";
+"priority.first" = "USB優先";
+"priority.backup" = "USBを予備にする";
+"priority.failed" = "優先順位を適用できませんでした。";
+"network.current" = "現在の接続 (IPv4)";
+"network.usb" = "USBテザリング";
+"network.none" = "既定経路なし";
+"installer.upgrade" = "優先順位の設定にはドライバを更新";
+
 "settings.txMode" = "アップロード方式";
 "txmode.ordered" = "順序優先";
 "txmode.balanced" = "バランス";

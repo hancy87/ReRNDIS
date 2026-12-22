@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import SwiftUI
+import SystemConfiguration
 import ReRNDISShared
 
 struct MenuView: View {
@@ -78,6 +79,8 @@ struct MenuView: View {
 
             if model.reachable, model.status?.enabled == true {
                 Divider()
+                networkSection
+                Divider()
                 settingsSection
                 if model.benchmarkRunning || model.benchmark != nil {
                     Divider()
@@ -88,12 +91,11 @@ struct MenuView: View {
             Divider()
 
             HStack {
-                if model.reachable, installer.canInstall, case .installed = installer.state {
+                if model.reachable, installer.canInstall, installer.state == .installed {
                     Button(L(.installerUninstall)) {
                         installer.uninstall()
                     }
                     .controlSize(.small)
-                    .disabled(installer.state == .working)
                 }
                 Spacer()
                 Button(L(.menuQuit)) {
@@ -109,6 +111,50 @@ struct MenuView: View {
         }
         .onDisappear {
             model.menuDisappeared()
+        }
+    }
+
+    @ViewBuilder
+    private var networkSection: some View {
+        if let status = model.status, let network = status.network {
+            if let config = model.configuration {
+                Picker(L(.settingsPriority), selection: Binding(
+                    get: { config.networkPriority },
+                    set: { priority in model.applyConfiguration { $0.networkPriority = priority } }
+                )) {
+                    Text(L(.priorityAutomatic)).tag(DaemonConfiguration.NetworkPriority.automatic)
+                    Text(L(.priorityFirst)).tag(DaemonConfiguration.NetworkPriority.usbFirst)
+                    Text(L(.priorityBackup)).tag(DaemonConfiguration.NetworkPriority.usbBackup)
+                }
+                .pickerStyle(.menu)
+                .font(.callout)
+            }
+            LabeledContent(L(.currentNetwork)) {
+                if let name = network.interfaceName {
+                    if status.devices.contains(where: { $0.interfaceName == name }) {
+                        Text("\(L(.networkUSB)) (\(name))")
+                    } else {
+                        InterfaceLabel(name: name).id(name)
+                    }
+                } else {
+                    Text(L(.networkNone))
+                }
+            }
+            .font(.callout)
+            .lineLimit(1)
+            if network.priorityFailed {
+                Text(L(.priorityFailed))
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        } else if installer.canInstall {
+            Button(L(.installerUpgrade)) { installer.install() }
+                .disabled(installer.state == .working)
+            if let failure = installer.failure {
+                Text(L(.installerFailedFormat, failure))
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
         }
     }
 
@@ -270,9 +316,23 @@ private func phaseText(_ device: DaemonStatus.Device) -> String {
 }
 
 private func byteRate(_ value: Double) -> String {
-    let formatter = ByteCountFormatter()
-    formatter.countStyle = .binary
-    return formatter.string(fromByteCount: Int64(value)) + "/s"
+    ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .binary) + "/s"
+}
+
+private struct InterfaceLabel: View {
+    let name: String
+    @State private var label: String?
+
+    var body: some View {
+        Text(label ?? name).task {
+            label = await Task.detached(priority: .utility) { [name] in
+                let interfaces = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface]
+                guard let interface = interfaces?.first(where: { SCNetworkInterfaceGetBSDName($0) as String? == name }),
+                      let displayName = SCNetworkInterfaceGetLocalizedDisplayName(interface) as String? else { return name }
+                return "\(displayName) (\(name))"
+            }.value
+        }
+    }
 }
 
 private struct DeviceRow: View {

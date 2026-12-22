@@ -6,8 +6,8 @@ import Foundation
 
 public let rerndisMachServiceName = "be.zvz.rerndis.xpc"
 
-public struct DaemonStatus: Codable, Sendable {
-    public struct Device: Codable, Sendable, Identifiable {
+public struct DaemonStatus: Codable, Sendable, Equatable {
+    public struct Device: Codable, Sendable, Identifiable, Equatable {
         public let id: String
         public let name: String
         public let serial: String?
@@ -41,11 +41,23 @@ public struct DaemonStatus: Codable, Sendable {
         }
     }
 
+    public struct Network: Codable, Sendable, Equatable {
+        public let interfaceName: String?
+        public let priorityFailed: Bool
+
+        public init(interfaceName: String?, priorityFailed: Bool) {
+            self.interfaceName = interfaceName
+            self.priorityFailed = priorityFailed
+        }
+    }
+
+    public let network: Network?
     public let version: String
     public let enabled: Bool
     public let devices: [Device]
 
-    public init(version: String, enabled: Bool, devices: [Device]) {
+    public init(version: String, enabled: Bool, devices: [Device], network: Network? = nil) {
+        self.network = network
         self.version = version
         self.enabled = enabled
         self.devices = devices
@@ -67,6 +79,12 @@ public struct LogLine: Codable, Sendable {
 }
 
 public struct DaemonConfiguration: Codable, Sendable, Equatable {
+    public enum NetworkPriority: String, Codable, Sendable, CaseIterable {
+        case automatic
+        case usbFirst
+        case usbBackup
+    }
+
     public enum TXMode: String, Codable, Sendable, CaseIterable {
         case ordered
         case balanced
@@ -78,6 +96,7 @@ public struct DaemonConfiguration: Codable, Sendable, Equatable {
     public var rxReaders: Int
     public var autoStartsOnBoot: Bool
     public var preferredDevice: String?
+    public var networkPriority: NetworkPriority = .automatic
 
     public static let `default` = DaemonConfiguration(txMode: .pipelined, rxReaders: 3)
     public static let rxReaderRange = 1...8
@@ -100,6 +119,7 @@ public struct DaemonConfiguration: Codable, Sendable, Equatable {
         self.rxReaders = try container.decode(Int.self, forKey: .rxReaders)
         self.autoStartsOnBoot = try container.decodeIfPresent(Bool.self, forKey: .autoStartsOnBoot) ?? true
         self.preferredDevice = try container.decodeIfPresent(String.self, forKey: .preferredDevice)
+        networkPriority = try container.decodeIfPresent(NetworkPriority.self, forKey: .networkPriority) ?? .automatic
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -107,6 +127,7 @@ public struct DaemonConfiguration: Codable, Sendable, Equatable {
         case rxReaders
         case autoStartsOnBoot
         case preferredDevice
+        case networkPriority
     }
 
     public var txWriters: Int {
@@ -127,12 +148,9 @@ public struct DaemonConfiguration: Codable, Sendable, Equatable {
     public var usesAsyncPlane: Bool { txMode == .pipelined }
 
     public func clamped() -> DaemonConfiguration {
-        DaemonConfiguration(
-            txMode: txMode,
-            rxReaders: min(max(rxReaders, Self.rxReaderRange.lowerBound), Self.rxReaderRange.upperBound),
-            autoStartsOnBoot: autoStartsOnBoot,
-            preferredDevice: preferredDevice
-        )
+        var config = self
+        config.rxReaders = min(max(rxReaders, Self.rxReaderRange.lowerBound), Self.rxReaderRange.upperBound)
+        return config
     }
 
     public func sharesDataPlane(with other: DaemonConfiguration) -> Bool {

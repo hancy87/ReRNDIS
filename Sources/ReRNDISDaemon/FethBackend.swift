@@ -17,7 +17,6 @@ final class FethBackend: NICBackend, @unchecked Sendable {
     private let state = Mutex(BackendState())
     private let injectDropCount = Atomic<Int>(0)
     var deviceSerial: String?
-    private let reconciler = NetworkReconciler()
 
     /// Batch payload assembly area. `inject` runs only on the session's serial
     /// USB completion queue, so this needs no lock of its own.
@@ -64,8 +63,10 @@ final class FethBackend: NICBackend, @unchecked Sendable {
         // are recreated in quick succession; reissuing `ipconfig set` revives it.
         var lease: String?
         for attempt in 1...3 {
+            guard !Task.isCancelled else { return }
             NetConfig.startDHCP(interface: pair.systemSide)
             lease = await NetConfig.waitForLease(pair: pair, timeoutSeconds: 12)
+            guard !Task.isCancelled else { return }
             if lease != nil { break }
             DaemonLog.error(.net, "\(pair.systemSide): no DHCP lease within 12s "
                 + "(attempt \(attempt); is tethering active on the device?)")
@@ -83,13 +84,12 @@ final class FethBackend: NICBackend, @unchecked Sendable {
 
         // Default route and global DNS are managed continuously, not just at
         // setup: turning the other uplink off later must promote the tether.
-        let serial = deviceSerial
-        reconciler.activate(context: NetworkReconciler.LeaseContext(
+        NetworkReconciler.shared.activate(NetworkReconciler.LeaseContext(
             interfaceName: pair.systemSide,
             serviceID: info.serviceID,
             router: info.router,
             dnsServers: leaseDNS,
-            mayTakeOver: { UplinkPreference.shared.allowsTakeover(serial: serial) }
+            serial: deviceSerial
         ))
 
         if leaseDNS.isEmpty {
@@ -195,7 +195,9 @@ final class FethBackend: NICBackend, @unchecked Sendable {
 
         // Teardown order: takeover withdrawal and DNS keys before ipconfig
         // NONE, BPF before destroying the interfaces, state-store record last.
-        reconciler.deactivate()
+        if let dhcp {
+            NetworkReconciler.shared.deactivate(interfaceName: dhcp)
+        }
         if let dnsServiceID {
             NetConfig.removeDNS(serviceID: dnsServiceID)
         }

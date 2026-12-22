@@ -15,6 +15,16 @@
 "interface.placeholder" = "虚拟接口";
 "rates.format" = "下载 %@ · 上传 %@";
 
+"settings.priority" = "网络优先级";
+"priority.automatic" = "自动";
+"priority.first" = "USB 优先";
+"priority.backup" = "USB 备用";
+"priority.failed" = "无法应用网络优先级。";
+"network.current" = "当前连接 (IPv4)";
+"network.usb" = "USB 网络共享";
+"network.none" = "无默认路由";
+"installer.upgrade" = "更新驱动以设置网络优先级";
+
 "settings.txMode" = "上传模式";
 "txmode.ordered" = "顺序优先";
 "txmode.balanced" = "均衡";

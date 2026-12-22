@@ -15,6 +15,16 @@
 "interface.placeholder" = "가상 인터페이스";
 "rates.format" = "내려받기 %@ · 올리기 %@";
 
+"settings.priority" = "네트워크 우선순위";
+"priority.automatic" = "자동";
+"priority.first" = "USB 테더링 우선";
+"priority.backup" = "USB 테더링 보조";
+"priority.failed" = "네트워크 우선순위를 적용하지 못했어요.";
+"network.current" = "현재 연결 (IPv4)";
+"network.usb" = "USB 테더링";
+"network.none" = "기본 경로 없음";
+"installer.upgrade" = "우선순위 설정을 위해 드라이버 업데이트";
+
 "settings.txMode" = "업로드 방식";
 "txmode.ordered" = "순서 우선";
 "txmode.balanced" = "균형";

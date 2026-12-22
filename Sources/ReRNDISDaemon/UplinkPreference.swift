@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import Synchronization
+import ReRNDISShared
 
-/// When several tethers are live and no other uplink is primary, only the
-/// preferred device (when attached) may install the default route and DNS.
-final class UplinkPreference: Sendable {
-    static let shared = UplinkPreference()
+/// Only devices with a usable lease participate. Keep the first ready device
+/// until the user's preferred one is ready or the current device detaches.
+struct UplinkPreference {
+    let selected: NetworkReconciler.LeaseContext?
+    let ranks: [String: String]
 
-    private let state = Mutex<(preferred: String?, attached: Set<String>)>((nil, []))
+    init(configuration: DaemonConfiguration, leases: [NetworkReconciler.LeaseContext]) {
+        let ready = leases.lazy.filter { $0.router != nil }
+        selected = configuration.preferredDevice.flatMap { serial in
+            ready.first { $0.serial == serial }
+        } ?? ready.first
 
-    func setPreferred(_ serial: String?) {
-        state.withLock { $0.preferred = serial }
-    }
-
-    func setAttached(_ serials: Set<String>) {
-        state.withLock { $0.attached = serials }
-    }
-
-    func allowsTakeover(serial: String?) -> Bool {
-        state.withLock { current in
-            guard let preferred = current.preferred else { return true }
-            return serial == preferred || !current.attached.contains(preferred)
+        switch configuration.networkPriority {
+        case .automatic:
+            ranks = [:]
+        case .usbFirst:
+            ranks = selected.map { [$0.serviceID: "First"] } ?? [:]
+        case .usbBackup:
+            ranks = Dictionary(uniqueKeysWithValues: ready.map { ($0.serviceID, "Last") })
         }
     }
 }

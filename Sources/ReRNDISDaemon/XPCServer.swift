@@ -70,7 +70,8 @@ final class XPCConnectionHandler: NSObject, ReRNDISDaemonXPC, @unchecked Sendabl
                         rxBytes: snapshot.rxBytes,
                         txBytes: snapshot.txBytes
                     )
-                }
+                },
+                network: NetworkReconciler.shared.networkStatus
             )
             reply(try? JSONEncoder().encode(status))
         }
