@@ -93,7 +93,7 @@ final class StatusModel: ObservableObject {
                     return
                 }
                 if !self.reachable { self.reachable = true }
-                if let rates = self.traffic.sample(status.devices, onConnect: self.notifyNewDevice), rates != self.rates {
+                if let rates = self.traffic.sample(status.devices, onResult: self.notifyConnectionResult), rates != self.rates {
                     self.rates = rates
                 }
                 if self.status != status { self.status = status }
@@ -169,10 +169,10 @@ final class StatusModel: ObservableObject {
         }
     }
 
-    private func notifyNewDevice(_ device: DaemonStatus.Device) {
-        guard notifiesOnConnect else { return }
+    private func notifyConnectionResult(_ device: DaemonStatus.Device) {
+        guard notifiesOnConnect, let succeeded = device.connectionSucceeded else { return }
         let content = UNMutableNotificationContent()
-        content.title = L(.notifyConnectedTitle)
+        content.title = L(succeeded ? .notifyConnectedTitle : .notifyFailedTitle)
         content.body = device.name
         let request = UNNotificationRequest(
             identifier: "connect-\(device.id)-\(Date().timeIntervalSince1970)",
@@ -183,31 +183,40 @@ final class StatusModel: ObservableObject {
     }
 }
 
+extension DaemonStatus.Device {
+    var connectionSucceeded: Bool? {
+        if phase == "failed" { return false }
+        guard phase == "up", internetStatus != .checking else { return nil }
+        return internetStatus != .failed
+    }
+}
+
 struct DeviceTraffic {
     struct Rate: Equatable {
         let rx: Double
         let tx: Double
     }
 
-    private var last: (time: Date, counters: [String: (rx: UInt64, tx: UInt64)])?
+    private typealias Sample = (rx: UInt64, tx: UInt64, succeeded: Bool?)
+    private var last: (time: Date, counters: [String: Sample])?
 
     mutating func sample(
         _ devices: [DaemonStatus.Device],
         at now: Date = Date(),
-        onConnect: (DaemonStatus.Device) -> Void
+        onResult: (DaemonStatus.Device) -> Void
     ) -> [String: Rate]? {
         let elapsed = last.map { now.timeIntervalSince($0.time) } ?? 0
         let measureRates = elapsed > 0.2
-        var counters: [String: (rx: UInt64, tx: UInt64)] = [:]
+        var counters: [String: Sample] = [:]
         var rates: [String: Rate] = [:]
         for device in devices {
-            counters[device.id] = (device.rxBytes, device.txBytes)
-            guard let last else { continue }
-            guard let previous = last.counters[device.id] else {
-                onConnect(device)
-                continue
+            let previous = last?.counters[device.id]
+            let result = device.connectionSucceeded
+            counters[device.id] = (device.rxBytes, device.txBytes, result ?? previous?.succeeded)
+            if let result, result != previous?.succeeded, last != nil || !result {
+                onResult(device)
             }
-            guard measureRates else { continue }
+            guard let previous, measureRates else { continue }
             let rx = device.rxBytes >= previous.rx ? device.rxBytes - previous.rx : 0
             let tx = device.txBytes >= previous.tx ? device.txBytes - previous.tx : 0
             rates[device.id] = Rate(rx: Double(rx) / elapsed, tx: Double(tx) / elapsed)

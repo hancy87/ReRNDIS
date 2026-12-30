@@ -8,12 +8,17 @@ public let rerndisMachServiceName = "be.zvz.rerndis.xpc"
 
 public struct DaemonStatus: Codable, Sendable, Equatable {
     public struct Device: Codable, Sendable, Identifiable, Equatable {
+        public enum InternetStatus: String, Codable, Sendable {
+            case checking, reachable, failed
+        }
+
         public let id: String
         public let name: String
         public let serial: String?
         public let phase: String
         public let macAddress: String
         public let linkUp: Bool
+        public let internetStatus: InternetStatus?
         public let interfaceName: String?
         public let rxBytes: UInt64
         public let txBytes: UInt64
@@ -25,6 +30,7 @@ public struct DaemonStatus: Codable, Sendable, Equatable {
             phase: String,
             macAddress: String,
             linkUp: Bool,
+            internetStatus: InternetStatus? = nil,
             interfaceName: String?,
             rxBytes: UInt64,
             txBytes: UInt64
@@ -35,6 +41,7 @@ public struct DaemonStatus: Codable, Sendable, Equatable {
             self.phase = phase
             self.macAddress = macAddress
             self.linkUp = linkUp
+            self.internetStatus = internetStatus
             self.interfaceName = interfaceName
             self.rxBytes = rxBytes
             self.txBytes = txBytes

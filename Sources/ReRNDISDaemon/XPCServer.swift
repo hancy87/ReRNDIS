@@ -66,6 +66,7 @@ final class XPCConnectionHandler: NSObject, ReRNDISDaemonXPC, @unchecked Sendabl
                         phase: snapshot.phase.rawValue,
                         macAddress: macText(snapshot.macAddress),
                         linkUp: snapshot.linkUp,
+                        internetStatus: snapshot.internetReachable.map { $0 ? .reachable : .failed } ?? .checking,
                         interfaceName: snapshot.interfaceName,
                         rxBytes: snapshot.rxBytes,
                         txBytes: snapshot.txBytes

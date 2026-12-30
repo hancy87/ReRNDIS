@@ -2,6 +2,7 @@
 
 import Foundation
 import ReRNDISShared
+import Synchronization
 import Testing
 @testable import ReRNDISDaemon
 
@@ -57,6 +58,38 @@ import Testing
         let preference = UplinkPreference(configuration: config, leases: [pending, first])
         #expect(preference.selected?.serviceID == "first")
         #expect(preference.ranks == ["first": "First"])
+    }
+
+    @Test func lostAddressRequestsOneRenewalAndWithdrawsOnlyItsGateway() async {
+        let address = Mutex<String?>("192.0.2.13")
+        let lost = AsyncStream<Void>.makeStream()
+        let healthy = AsyncStream<Void>.makeStream()
+        var leases = [
+            NetworkReconciler.ActiveLease(
+                context: first, address: "192.0.2.13", currentAddress: { address.withLock { $0 } },
+                invalidated: lost.continuation
+            ),
+            NetworkReconciler.ActiveLease(
+                context: second, address: "192.0.2.14", currentAddress: { "192.0.2.14" },
+                invalidated: healthy.continuation
+            )
+        ]
+        NetworkReconciler.invalidateLostLeases(&leases)
+        #expect(leases.count == 2)
+
+        // Removing iPhone USB can release feth0's address without a USB detach.
+        address.withLock { $0 = nil }
+        NetworkReconciler.invalidateLostLeases(&leases)
+        NetworkReconciler.invalidateLostLeases(&leases)
+        let preference = UplinkPreference(configuration: .default, leases: leases.map(\.context))
+        #expect(preference.selected?.router == "192.0.2.2")
+
+        lost.continuation.finish()
+        healthy.continuation.finish()
+        let renewals = await lost.stream.reduce(0) { count, _ in count + 1 }
+        let otherRenewals = await healthy.stream.reduce(0) { count, _ in count + 1 }
+        #expect(renewals == 1)
+        #expect(otherRenewals == 0)
     }
 
     @Test func defaultRouteSkipsScopedRoutes() {

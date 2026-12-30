@@ -46,6 +46,8 @@ enum LocalizedKey: String, CaseIterable {
     case settingsAutoStart = "settings.autoStart"
     case settingsNotifyConnect = "settings.notifyConnect"
     case notifyConnectedTitle = "notify.connected.title"
+    case notifyFailedTitle = "notify.failed.title"
+    case internetCheckFailed = "internet.check.failed"
     case devicePreferredHelp = "device.preferred.help"
     case installerInstall = "installer.install"
     case installerUninstall = "installer.uninstall"

@@ -51,6 +51,7 @@ actor DeviceSession {
         let phase: Phase
         let macAddress: [UInt8]
         let linkUp: Bool
+        let internetReachable: Bool?
         let interfaceName: String?
         let rxBytes: UInt64
         let txBytes: UInt64
@@ -99,19 +100,34 @@ actor DeviceSession {
     }
 
     func bringUp() async {
-        DaemonLog.info(.rndis, "[\(displayName)] bringing up RNDIS control plane")
+        guard phase == .initializing else { return }
         transport.startInterruptPump()
+        await connect(isRetry: false)
+    }
+
+    private func connect(isRetry: Bool) async {
+        DaemonLog.info(.rndis, "[\(displayName)] bringing up RNDIS control plane")
         do {
+            if isRetry {
+                // Some gadgets do not implement RESET. Still try a fresh INITIALIZE.
+                do { try await controlSession.reset() } catch {
+                    DaemonLog.error(.rndis, "[\(displayName)] RESET failed: \(error)")
+                }
+            }
+            guard phase == .initializing else { return }
             do {
                 try await establishControlPlane()
             } catch {
+                guard !isRetry, phase == .initializing else { throw error }
                 // The kext's recovery ladder: a wedged device (stale state from a
                 // killed host) often answers again after REMOTE_NDIS_RESET_MSG.
                 DaemonLog.info(.rndis, "[\(displayName)] control bring-up failed (\(error)); trying RESET recovery")
                 try await controlSession.reset()
+                guard phase == .initializing else { return }
                 try await establishControlPlane()
             }
 
+            guard phase == .initializing else { return }
             guard let dataInterface = claimed.data else {
                 phase = .failed
                 DaemonLog.error(.rndis, "[\(displayName)] no data interface claimed; cannot start the data path")
@@ -155,13 +171,27 @@ actor DeviceSession {
                 caps.maxPacketsPerTransfer,
                 linkUp ? "connected" : "disconnected"
             ))
-            networkSetupTask = Task { [backend] in
-                await backend.completeNetworkSetup()
+            networkSetupTask = Task { [weak self] in
+                let reconnect = await backend.completeNetworkSetup(isRetry: isRetry)
+                guard reconnect, !Task.isCancelled else { return }
+                await self?.reconnect()
             }
         } catch {
+            guard phase != .tornDown else { return }
             phase = .failed
             DaemonLog.error(.rndis, "[\(displayName)] bring-up failed: \(error)")
         }
+    }
+
+    private func reconnect() async {
+        guard phase == .up, !Task.isCancelled else { return }
+        phase = .initializing
+        dataPath?.stop()
+        backend?.detach()
+        dataPath = nil
+        backend = nil
+        interfaceName = nil
+        await connect(isRetry: true)
     }
 
     private func establishControlPlane() async throws {
@@ -205,6 +235,7 @@ actor DeviceSession {
             phase: phase,
             macAddress: macAddress,
             linkUp: effectiveLinkUp,
+            internetReachable: backend?.internetReachable,
             interfaceName: interfaceName,
             rxBytes: stats?.rxBytes ?? 0,
             txBytes: stats?.txBytes ?? 0

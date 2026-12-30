@@ -16,10 +16,17 @@ final class NetworkReconciler: @unchecked Sendable {
         let serial: String?
     }
 
+    struct ActiveLease: Sendable {
+        let context: LeaseContext
+        let address: String
+        let currentAddress: @Sendable () -> String?
+        let invalidated: AsyncStream<Void>.Continuation
+    }
+
     private let queue = DispatchQueue(label: "be.zvz.rerndis.net-reconcile")
     private var store: SCDynamicStore?
     private var configuration: DaemonConfiguration?
-    private var leases: [LeaseContext] = []
+    private var leases: [ActiveLease] = []
     private var ranks: [String: String] = [:]
     private var fallback: LeaseContext?
     private var fallbackDNS: SCDynamicStore?
@@ -34,8 +41,9 @@ final class NetworkReconciler: @unchecked Sendable {
         let callback: SCDynamicStoreCallBack = { _, _, _ in
             NetworkReconciler.shared.reconcile()
         }
+        let patterns = ["State:/Network/Interface/feth[0-9]+/IPv4", "State:/Network/Service/[^/]+/IPv4"]
         guard let store = SCDynamicStoreCreate(nil, "rerndisd-reconciler" as CFString, callback, nil),
-              SCDynamicStoreSetNotificationKeys(store, ["State:/Network/Global/IPv4"] as CFArray, nil),
+              SCDynamicStoreSetNotificationKeys(store, ["State:/Network/Global/IPv4"] as CFArray, patterns as CFArray),
               SCDynamicStoreSetDispatchQueue(store, queue) else {
             DaemonLog.error(.net, "could not monitor IPv4 changes")
             return
@@ -52,17 +60,17 @@ final class NetworkReconciler: @unchecked Sendable {
         }
     }
 
-    func activate(_ context: LeaseContext) {
+    func activate(_ lease: ActiveLease) {
         queue.sync {
-            leases.removeAll { $0.serviceID == context.serviceID }
-            leases.append(context)
+            leases.removeAll { $0.context.interfaceName == lease.context.interfaceName }
+            leases.append(lease)
             reconcile()
         }
     }
 
     func deactivate(interfaceName: String) {
         queue.sync {
-            leases.removeAll { $0.interfaceName == interfaceName }
+            leases.removeAll { $0.context.interfaceName == interfaceName }
             reconcile()
         }
     }
@@ -100,9 +108,20 @@ final class NetworkReconciler: @unchecked Sendable {
         }
     }
 
+    // configd can release feth DHCP when another USB interface disappears.
+    // Remove the old gateway before selecting a fallback, even if USB is still up.
+    static func invalidateLostLeases(_ leases: inout [ActiveLease]) {
+        leases.removeAll { lease in
+            guard lease.currentAddress() != lease.address else { return false }
+            lease.invalidated.yield()
+            return true
+        }
+    }
+
     private func reconcile() {
         guard let configuration else { return }
-        let preference = UplinkPreference(configuration: configuration, leases: leases)
+        Self.invalidateLostLeases(&leases)
+        let preference = UplinkPreference(configuration: configuration, leases: leases.map(\.context))
         applyRanks(preference.ranks)
 
         // On some systems a DHCP-only service is never elected. Only fill an
@@ -125,7 +144,7 @@ final class NetworkReconciler: @unchecked Sendable {
         currentInterface = NetConfig.defaultRoute()?.interfaceName
         guard currentInterface == target.interfaceName else { return }
         fallback = target
-        fallbackDNS = NetConfig.temporaryGlobalDNS(servers: target.dnsServers)
+        fallbackDNS = NetConfig.temporaryDNS(servers: target.dnsServers)
         DaemonLog.info(.net, "no primary uplink: default via \(target.interfaceName)")
     }
 }

@@ -40,8 +40,10 @@
 "bench.note" = "可以查看与网络共享设备的连接速度。";
 
 "settings.autoStart" = "重启后自动启动";
-"settings.notifyConnect" = "设备连接时通知";
+"settings.notifyConnect" = "连接成功或失败时通知";
 "notify.connected.title" = "USB 网络共享已连接";
+"notify.failed.title" = "USB 网络共享连接失败";
+"internet.check.failed" = "无法确认互联网连接";
 
 "device.preferred.help" = "设为主要连接";
 

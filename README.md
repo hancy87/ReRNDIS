@@ -48,6 +48,18 @@ Check connection status:
 rerndisctl status
 ```
 
+## Internet check and recovery
+
+After DHCP setup, the daemon tries TCP port 443 on 1.1.1.1 and then 8.8.8.8 through the USB interface.
+Either connection is enough. Each attempt times out after two seconds. The check sends no HTTP requests.
+If both fail, the daemon waits five seconds, resets that device's RNDIS connection and starts DHCP again.
+Disconnecting the device or disabling tethering cancels the pending retry.
+
+The daemon retries once per device session. If the second check fails, it logs the failure and keeps the
+local link available. Networks blocking both addresses can trigger this warning even if other sites work.
+The device row shows the result. Enable **Notify on connection success or failure** in the menu and
+allow macOS notifications to receive alerts.
+
 ## Network priority
 
 With USB tethering enabled, open the ReRNDIS menu and choose **Network priority**.
@@ -58,7 +70,7 @@ If the menu offers a driver update, install it first. Updating briefly interrupt
 - **USB as backup** gives USB devices last priority, so another available connection takes precedence.
 
 **Current IPv4 route** shows the default interface, even when it differs from the requested priority.
-This does not test internet reachability. The daemon saves your choice and removes temporary priorities on disconnect.
+The route display is independent of the per-device internet check. The daemon saves your choice and removes temporary priorities on disconnect.
 
 ## Uninstall
 

@@ -17,8 +17,8 @@ protocol NICBackend: AnyObject, Sendable {
         onOutboundFrame: @escaping @Sendable (UnsafeRawBufferPointer) -> Void
     ) throws -> String
 
-    /// DHCP, router, and DNS bring-up. Slow; runs after the data path is live.
-    func completeNetworkSetup() async
+    /// Maintains the lease until cancellation. Returns true to restart the device session once.
+    func completeNetworkSetup(isRetry: Bool) async -> Bool
 
     /// Injects every frame of one bulk-in transfer toward the stack. Called
     /// from USB completion context; `transfer` stays valid during the call.

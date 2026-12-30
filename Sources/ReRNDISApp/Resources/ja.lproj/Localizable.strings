@@ -40,8 +40,10 @@
 "bench.note" = "テザリング機器とどれだけ速くつながっているか確認できます。";
 
 "settings.autoStart" = "再起動後に自動で開始";
-"settings.notifyConnect" = "デバイス接続時に通知";
+"settings.notifyConnect" = "接続の成功と失敗を通知";
 "notify.connected.title" = "USBテザリングが接続されました";
+"notify.failed.title" = "USBテザリングの接続に失敗しました";
+"internet.check.failed" = "インターネット接続を確認できませんでした";
 
 "device.preferred.help" = "このデバイスを優先接続に設定";
 

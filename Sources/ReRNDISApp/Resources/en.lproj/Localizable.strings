@@ -43,8 +43,10 @@
 "bench.note" = "See how fast the connection to your tethering device is.";
 
 "settings.autoStart" = "Start automatically after reboot";
-"settings.notifyConnect" = "Notify when a device connects";
+"settings.notifyConnect" = "Notify on connection success or failure";
 "notify.connected.title" = "USB tethering connected";
+"notify.failed.title" = "USB tethering connection failed";
+"internet.check.failed" = "Internet check failed";
 
 "device.preferred.help" = "Set as the primary connection";
 

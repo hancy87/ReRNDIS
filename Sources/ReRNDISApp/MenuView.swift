@@ -304,6 +304,8 @@ struct MenuView: View {
 private func phaseText(_ device: DaemonStatus.Device) -> String {
     switch device.phase {
     case "up":
+        if device.internetStatus == .failed { return L(.internetCheckFailed) }
+        if device.internetStatus == .checking { return L(.phaseInitializing) }
         let name = device.interfaceName ?? L(.interfacePlaceholder)
         return device.linkUp ? L(.phaseUpConnected, name) : L(.phaseUpWaitingLink, name)
     case "initializing":
@@ -402,7 +404,7 @@ private struct DeviceRow: View {
         }
         .overlay(alignment: .bottomTrailing) {
             Circle()
-                .fill(device.phase == "up" && device.linkUp ? Color.green : Color.orange)
+                .fill(device.connectionSucceeded == true && device.linkUp ? Color.green : Color.orange)
                 .frame(width: 8, height: 8)
                 .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
         }
