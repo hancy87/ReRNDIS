@@ -15,10 +15,6 @@ actor DeviceRegistry {
     private var enabled = true
     private var rescanHook: (@Sendable () -> Void)?
 
-    private func syncAttachedSerials() {
-        UplinkPreference.shared.setAttached(Set(sessions.values.compactMap(\.serial)))
-    }
-
     var isEnabled: Bool { enabled }
 
     func setRescanHook(_ hook: @escaping @Sendable () -> Void) {
@@ -59,14 +55,12 @@ actor DeviceRegistry {
 
     func reap(key: DeviceSessionKey, reason: String) async {
         guard let session = sessions.removeValue(forKey: key) else { return }
-        syncAttachedSerials()
         await session.tearDown(reason: reason)
     }
 
     func reapAll(reason: String) async {
         let all = sessions
         sessions.removeAll()
-        syncAttachedSerials()
         for session in all.values {
             await session.tearDown(reason: reason)
         }
@@ -88,7 +82,7 @@ actor DeviceRegistry {
         } catch {
             return "settings not saved: \(error.localizedDescription)"
         }
-        UplinkPreference.shared.setPreferred(clamped.preferredDevice)
+        NetworkReconciler.shared.configure(clamped)
         DaemonLog.info(.lifecycle, "configuration: txMode \(clamped.txMode.rawValue), rxReaders \(clamped.rxReaders), "
             + "autoStart \(clamped.autoStartsOnBoot), preferred \(clamped.preferredDevice ?? "none")")
         if !clamped.sharesDataPlane(with: current), enabled {
@@ -333,7 +327,6 @@ actor DeviceRegistry {
             }
         )
         sessions[key] = session
-        syncAttachedSerials()
         Task {
             await session.bringUp()
         }

@@ -9,7 +9,7 @@ import Foundation
 final class InstallerService: ObservableObject {
     enum State: Equatable {
         case missing
-        case installed(version: String?)
+        case installed
         case working
     }
 
@@ -18,42 +18,20 @@ final class InstallerService: ObservableObject {
 
     private static let label = "be.zvz.rerndis.daemon"
     private static let plistPath = "/Library/LaunchDaemons/\(label).plist"
-    private static let helperPath = "/Library/PrivilegedHelperTools/\(label)"
     private let queue = DispatchQueue(label: "be.zvz.rerndis.installer")
 
     /// Payload the bundle carries: daemon, CLI, plist, and the shell scripts.
-    private var payload: URL? {
-        Bundle.main.resourceURL.map { $0.appendingPathComponent("Payload", isDirectory: true) }
-    }
+    private let payload = Bundle.main.resourceURL?.appendingPathComponent("Payload", isDirectory: true)
 
-    var canInstall: Bool {
+    private(set) lazy var canInstall: Bool = {
         guard let payload else { return false }
         return FileManager.default.fileExists(atPath: payload.appendingPathComponent("install.sh").path)
-    }
+    }()
 
     func refresh() {
         guard state != .working else { return }
-        guard FileManager.default.fileExists(atPath: Self.plistPath) else {
-            state = .missing
-            return
-        }
-        state = .installed(version: installedVersion())
-    }
-
-    /// Version of the binary on disk, which may differ from the app's payload
-    /// after an app update.
-    private func installedVersion() -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: Self.helperPath)
-        process.arguments = ["--version"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        guard (try? process.run()) != nil else { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : text
+        let current: State = FileManager.default.fileExists(atPath: Self.plistPath) ? .installed : .missing
+        if current != state { state = current }
     }
 
     func install() {

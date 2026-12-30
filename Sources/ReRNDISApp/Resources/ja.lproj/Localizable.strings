@@ -15,6 +15,16 @@
 "interface.placeholder" = "仮想インターフェイス";
 "rates.format" = "受信 %@ · 送信 %@";
 
+"settings.priority" = "ネットワーク優先順位";
+"priority.automatic" = "自動";
+"priority.first" = "USB優先";
+"priority.backup" = "USBを予備にする";
+"priority.failed" = "優先順位を適用できませんでした。";
+"network.current" = "現在の接続 (IPv4)";
+"network.usb" = "USBテザリング";
+"network.none" = "既定経路なし";
+"installer.upgrade" = "優先順位の設定にはドライバを更新";
+
 "settings.txMode" = "アップロード方式";
 "txmode.ordered" = "順序優先";
 "txmode.balanced" = "バランス";
@@ -30,8 +40,10 @@
 "bench.note" = "テザリング機器とどれだけ速くつながっているか確認できます。";
 
 "settings.autoStart" = "再起動後に自動で開始";
-"settings.notifyConnect" = "デバイス接続時に通知";
+"settings.notifyConnect" = "接続の成功と失敗を通知";
 "notify.connected.title" = "USBテザリングが接続されました";
+"notify.failed.title" = "USBテザリングの接続に失敗しました";
+"internet.check.failed" = "インターネット接続を確認できませんでした";
 
 "device.preferred.help" = "このデバイスを優先接続に設定";
 

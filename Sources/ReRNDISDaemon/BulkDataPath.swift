@@ -23,7 +23,6 @@ final class BulkDataPath: @unchecked Sendable {
     struct Statistics {
         let rxBytes: UInt64
         let txBytes: UInt64
-        let drops: Int
     }
 
     private static let urgentFrameLimit = 64
@@ -37,13 +36,11 @@ final class BulkDataPath: @unchecked Sendable {
     private struct PumpState {
         var running = false
         var dropCount = 0
-        var aggregatedCount = 0
         var txWriteSince: [Int: ContinuousClock.Instant] = [:]
         var asyncEnqueues: [Int: ContinuousClock.Instant] = [:]
         var asyncNeedsStallClear = false
         var rxNeedsStallClear = false
         var lastRXReturn = ContinuousClock.now
-        var lastTXActivity = ContinuousClock.now
         var txBytesAtLastRX: UInt64 = 0
         var onFatalError: (@Sendable (String) -> Void)?
     }
@@ -119,7 +116,7 @@ final class BulkDataPath: @unchecked Sendable {
         self.rxFilled = BoundedQueue(capacity: rxReaderCount + 2)
         let asyncPlane = environment["RERNDIS_ASYNC_PLANE"].map { $0 == "1" } ?? configuration.usesAsyncPlane
         self.usesAsyncPlane = asyncPlane
-        self.rxSlots = DispatchSemaphore(value: min(max(readers, 1), 8))
+        self.rxSlots = DispatchSemaphore(value: rxReaderCount)
         let steering = environment["RERNDIS_TX_STEERING"].map { $0 != "0" } ?? configuration.txFlowSteering
         self.txSteersFlows = steering && txWriterCount > 1 && !asyncPlane
         self.txLanes = (0..<(txSteersFlows ? txWriterCount : 1)).map { _ in
@@ -221,8 +218,7 @@ final class BulkDataPath: @unchecked Sendable {
     func statistics() -> Statistics {
         Statistics(
             rxBytes: rxBytes.load(ordering: .relaxed),
-            txBytes: txBytes.load(ordering: .relaxed),
-            drops: state.withLock { $0.dropCount }
+            txBytes: txBytes.load(ordering: .relaxed)
         )
     }
 
@@ -457,15 +453,15 @@ extension BulkDataPath {
         }
     }
 
-    private func nextBatch(lane: Int) -> [[UInt8]]? {
+    private func nextBatch(lane: Int, into batch: inout [[UInt8]]) -> Bool {
+        batch.removeAll(keepingCapacity: true)
         txCondition.lock()
         defer { txCondition.unlock() }
         while txUrgent.isEmpty && txLanes[lane].isEmpty && isRunning {
             txCondition.wait()
         }
-        guard isRunning else { return nil }
+        guard isRunning else { return false }
 
-        var batch: [[UInt8]] = []
         var projected = 0
         let alignment = 1 << min(max(outAlignmentFactor, 0), 10)
         func takeAll(from source: BoundedQueue<[UInt8]>) -> Bool {
@@ -482,7 +478,7 @@ extension BulkDataPath {
         if takeAll(from: txUrgent) {
             _ = takeAll(from: txLanes[lane])
         }
-        return batch
+        return true
     }
 
     private func buildTransfer(_ batch: [[UInt8]], into scratch: NSMutableData, capacity: Int) {
@@ -499,9 +495,6 @@ extension BulkDataPath {
             out[built.written] = 0
         }
         scratch.length = length
-        if built.consumed > 1 {
-            state.withLock { $0.aggregatedCount += 1 }
-        }
     }
 
     private func txLoop(writerIndex: Int) {
@@ -512,15 +505,12 @@ extension BulkDataPath {
         }
         let lane = txSteersFlows ? writerIndex : 0
         let capacity = outTransferBudget + 1
-        while true {
-            guard let batch = nextBatch(lane: lane) else { return }
+        var batch: [[UInt8]] = []
+        while nextBatch(lane: lane, into: &batch) {
             guard !batch.isEmpty else { continue }
             buildTransfer(batch, into: scratch, capacity: capacity)
 
-            state.withLock {
-                $0.txWriteSince[writerIndex] = .now
-                $0.lastTXActivity = .now
-            }
+            state.withLock { $0.txWriteSince[writerIndex] = .now }
             var transferred: UInt = 0
             do {
                 try outPipe.__sendIORequest(with: scratch, bytesTransferred: &transferred, completionTimeout: 5.0)
@@ -554,9 +544,10 @@ extension BulkDataPath {
         }
         let capacity = outTransferBudget + 1
         var nextSlot = 0
+        var batch: [[UInt8]] = []
         while true {
             asyncSlots.wait()
-            guard let batch = nextBatch(lane: 0) else { return }
+            guard nextBatch(lane: 0, into: &batch) else { return }
             guard !batch.isEmpty, let popped = asyncPoolLock.withLock({ asyncPool.popLast() }) else {
                 asyncSlots.signal()
                 continue
@@ -576,10 +567,7 @@ extension BulkDataPath {
 
             let slot = nextSlot
             nextSlot += 1
-            state.withLock {
-                $0.asyncEnqueues[slot] = .now
-                $0.lastTXActivity = .now
-            }
+            state.withLock { $0.asyncEnqueues[slot] = .now }
             do {
                 txEnqueued.wrappingAdd(1, ordering: .relaxed)
                 try outPipe.enqueueIORequest(

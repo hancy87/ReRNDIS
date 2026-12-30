@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // IPv4 bring-up on the feth system side. `ipconfig set DHCP` routes through
 // IPConfiguration's normal registration path: the lease, the scoped route, and
-// the service state keys all come from the system, not from us. We only promote
-// the default route and, when the lease DNS fails to reach the global state,
-// publish the service DNS key ourselves.
+// the service state keys come from the system. Only fill missing routes and DNS.
 
 import Foundation
 import SystemConfiguration
@@ -38,60 +36,62 @@ enum NetConfig {
         _ = run("/usr/sbin/ipconfig", ["set", interface, "NONE"])
     }
 
-    /// Polls the interface address until IPConfiguration lands the lease.
-    static func waitForLease(pair: FethPair, timeoutSeconds: Double) async -> String? {
+    /// IPConfiguration assigns the address before it publishes the service.
+    static func waitForLease(pair: FethPair, timeoutSeconds: Double) async -> ServiceInfo? {
         let deadline = ContinuousClock.now + .seconds(timeoutSeconds)
-        while ContinuousClock.now < deadline {
-            if let address = pair.systemSideIPv4() {
-                return address
-            }
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            if let service = serviceInfo(pair: pair) { return service }
             try? await Task.sleep(for: .milliseconds(250))
         }
         return nil
     }
 
     struct ServiceInfo {
+        let address: String
         let serviceID: String
         let router: String?
     }
 
-    /// Finds the dynamic-store service that IPConfiguration created for the
-    /// interface by scanning State:/Network/Service/*/IPv4.
-    static func serviceInfo(interfaceName: String) -> ServiceInfo? {
-        guard let store = SCDynamicStoreCreate(nil, "rerndisd" as CFString, nil, nil),
-              let keys = SCDynamicStoreCopyKeyList(store, "State:/Network/Service/[^/]+/IPv4" as CFString) as? [String]
-        else { return nil }
-        for key in keys {
-            guard let value = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any],
-                  value["InterfaceName"] as? String == interfaceName
-            else { continue }
-            let serviceID = key
-                .replacingOccurrences(of: "State:/Network/Service/", with: "")
-                .replacingOccurrences(of: "/IPv4", with: "")
-            return ServiceInfo(serviceID: serviceID, router: value["Router"] as? String)
+    /// Read all IPv4 services in one snapshot so a lease change cannot race a key-by-key scan.
+    static func serviceInfo(pair: FethPair) -> ServiceInfo? {
+        guard let address = pair.systemSideIPv4() else { return nil }
+        let prefix = "State:/Network/Service/"
+        let suffix = "/IPv4"
+        let patterns = [prefix + "[^/]+" + suffix] as CFArray
+        guard let services = SCDynamicStoreCopyMultiple(nil, nil, patterns) as? [String: Any] else { return nil }
+        for (key, entry) in services {
+            guard let value = entry as? [String: Any],
+                  value["InterfaceName"] as? String == pair.systemSide,
+                  let addresses = value["Addresses"] as? [String], addresses.contains(address) else { continue }
+            let serviceID = key.dropFirst(prefix.count).dropLast(suffix.count)
+            return ServiceInfo(address: address, serviceID: String(serviceID), router: value["Router"] as? String)
         }
         return nil
     }
 
-    /// True when a non-interface-scoped IPv4 default route exists. Scoped
+    /// Find the non-interface-scoped IPv4 default route. Scoped
     /// defaults (the I flag) do not serve unbound sockets, so they must not
     /// count as connectivity here.
-    static func hasUnscopedDefaultRoute() -> Bool {
-        let output = run("/usr/sbin/netstat", ["-rn", "-f", "inet"]).output
-        for line in output.split(separator: "\n") where line.hasPrefix("default") {
-            let columns = line.split(separator: " ", omittingEmptySubsequences: true)
-            if columns.count >= 3, !columns[2].contains("I") {
-                return true
-            }
-        }
-        return false
+    static func defaultRoute() -> (interfaceName: String, gateway: String)? {
+        parseDefaultRoute(run("/usr/sbin/netstat", ["-rn", "-f", "inet"]).output)
     }
 
-    static func addDefaultRoute(router: String) {
+    static func parseDefaultRoute(_ output: String) -> (interfaceName: String, gateway: String)? {
+        for line in output.split(separator: "\n") where line.hasPrefix("default") {
+            let columns = line.split(whereSeparator: \.isWhitespace)
+            if columns.count >= 4, columns[0] == "default", !columns[2].contains("I") {
+                return (String(columns[3]), String(columns[1]))
+            }
+        }
+        return nil
+    }
+
+    static func addDefaultRoute(router: String) -> Bool {
         let result = run("/sbin/route", ["-n", "add", "default", router])
         if result.status != 0 {
             DaemonLog.error(.net, "route add default \(router) exited \(result.status)")
         }
+        return result.status == 0
     }
 
     static func deleteDefaultRoute(router: String) {
@@ -101,38 +101,26 @@ enum NetConfig {
     /// Primary IPv4 service elected by IPMonitor, nil when no uplink is primary
     /// (for example Wi-Fi just turned off and only the tether remains).
     static func globalIPv4PrimaryService() -> String? {
-        guard let store = SCDynamicStoreCreate(nil, "rerndisd" as CFString, nil, nil),
-              let value = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any]
-        else { return nil }
-        return value["PrimaryService"] as? String
+        let value = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString) as? [String: Any]
+        return value?["PrimaryService"] as? String
     }
 
-    /// Our state-only service is invisible to primary election, so when nothing
-    /// else is primary the global DNS state stays empty unless we publish it.
-    static func setGlobalDNS(servers: [String]) -> Bool {
-        guard !servers.isEmpty,
-              let store = SCDynamicStoreCreate(nil, "rerndisd" as CFString, nil, nil)
-        else { return false }
-        return SCDynamicStoreSetValue(
-            store,
-            "State:/Network/Global/DNS" as CFString,
-            ["ServerAddresses": servers] as CFDictionary
-        )
-    }
-
-    static func removeGlobalDNS() {
-        guard let store = SCDynamicStoreCreate(nil, "rerndisd" as CFString, nil, nil) else { return }
-        SCDynamicStoreRemoveValue(store, "State:/Network/Global/DNS" as CFString)
-    }
-
-    /// True when the global DNS state already includes any of the servers.
-    static func globalDNSIncludes(servers: [String]) -> Bool {
-        guard !servers.isEmpty,
-              let store = SCDynamicStoreCreate(nil, "rerndisd" as CFString, nil, nil),
-              let value = SCDynamicStoreCopyValue(store, "State:/Network/Global/DNS" as CFString) as? [String: Any],
-              let current = value["ServerAddresses"] as? [String]
-        else { return false }
-        return !Set(current).isDisjoint(with: servers)
+    /// A temporary key is released with its lease. configd can replace it at
+    /// any time, and dropping our session then leaves the replacement alone.
+    static func temporaryDNS(servers: [String], serviceID: String? = nil) -> SCDynamicStore? {
+        guard !servers.isEmpty else { return nil }
+        let scope = serviceID.map { "Service/\($0)" } ?? "Global"
+        let key = "State:/Network/\(scope)/DNS" as CFString
+        guard let store = SCDynamicStoreCreate(nil, "rerndisd-dns" as CFString, nil, nil),
+              SCDynamicStoreAddTemporaryValue(store, key, ["ServerAddresses": servers] as CFDictionary)
+        else {
+            let error = SCError()
+            if error != kSCStatusKeyExists {
+                DaemonLog.error(.net, "could not publish DNS for \(scope): \(error)")
+            }
+            return nil
+        }
+        return store
     }
 
     /// DNS servers offered in the current lease, from ipconfig's packet dump.
@@ -146,19 +134,5 @@ enum NetConfig {
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-    }
-
-    static func publishDNS(serviceID: String, servers: [String]) -> Bool {
-        guard !servers.isEmpty,
-              let store = SCDynamicStoreCreate(nil, "rerndisd" as CFString, nil, nil)
-        else { return false }
-        let key = "State:/Network/Service/\(serviceID)/DNS" as CFString
-        let value = ["ServerAddresses": servers] as CFDictionary
-        return SCDynamicStoreSetValue(store, key, value)
-    }
-
-    static func removeDNS(serviceID: String) {
-        guard let store = SCDynamicStoreCreate(nil, "rerndisd" as CFString, nil, nil) else { return }
-        SCDynamicStoreRemoveValue(store, "State:/Network/Service/\(serviceID)/DNS" as CFString)
     }
 }

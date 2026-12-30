@@ -18,6 +18,16 @@
 "interface.placeholder" = "virtual interface";
 "rates.format" = "Down %@ · Up %@";
 
+"settings.priority" = "Network priority";
+"priority.automatic" = "Automatic";
+"priority.first" = "Prefer USB";
+"priority.backup" = "USB as backup";
+"priority.failed" = "Could not apply network priority.";
+"network.current" = "Current IPv4 route";
+"network.usb" = "USB tethering";
+"network.none" = "No default route";
+"installer.upgrade" = "Update driver for network priority";
+
 "settings.txMode" = "Upload mode";
 "txmode.ordered" = "Strict order";
 "txmode.balanced" = "Balanced";
@@ -33,8 +43,10 @@
 "bench.note" = "See how fast the connection to your tethering device is.";
 
 "settings.autoStart" = "Start automatically after reboot";
-"settings.notifyConnect" = "Notify when a device connects";
+"settings.notifyConnect" = "Notify on connection success or failure";
 "notify.connected.title" = "USB tethering connected";
+"notify.failed.title" = "USB tethering connection failed";
+"internet.check.failed" = "Internet check failed";
 
 "device.preferred.help" = "Set as the primary connection";
 

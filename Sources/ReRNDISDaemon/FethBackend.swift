@@ -10,14 +10,13 @@ final class FethBackend: NICBackend, @unchecked Sendable {
         var pair: FethPair?
         var bpf: BPFLink?
         var dhcpInterface: String?
-        var publishedDNSServiceID: String?
         var router: String?
+        var internetReachable: Bool?
     }
 
     private let state = Mutex(BackendState())
     private let injectDropCount = Atomic<Int>(0)
     var deviceSerial: String?
-    private let reconciler = NetworkReconciler()
 
     /// Batch payload assembly area. `inject` runs only on the session's serial
     /// USB completion queue, so this needs no lock of its own.
@@ -55,53 +54,81 @@ final class FethBackend: NICBackend, @unchecked Sendable {
         }
     }
 
-    func completeNetworkSetup() async {
-        guard let pair = state.withLock({ $0.pair }) else { return }
+    var internetReachable: Bool? { state.withLock { $0.internetReachable } }
 
+    func completeNetworkSetup(isRetry: Bool) async -> Bool {
+        guard let pair = state.withLock({ $0.pair }) else { return false }
         state.withLock { $0.dhcpInterface = pair.systemSide }
 
-        // macOS's per-interface DHCP client can die silently when interfaces
-        // are recreated in quick succession; reissuing `ipconfig set` revives it.
-        var lease: String?
+        let (changes, invalidated) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        var iterator = changes.makeAsyncIterator()
+        while !Task.isCancelled {
+            guard let info = await acquireLease(pair), !Task.isCancelled else {
+                if !Task.isCancelled { state.withLock { $0.internetReachable = false } }
+                return false
+            }
+            let leaseDNS = NetConfig.leaseDNSServers(interface: pair.systemSide)
+            state.withLock { $0.router = info.router }
+            DaemonLog.info(.net, "\(pair.systemSide): DHCP lease \(info.address)")
+            if leaseDNS.isEmpty {
+                DaemonLog.error(.net, "\(pair.systemSide): lease carried no DNS servers")
+            }
+            let dns = NetConfig.temporaryDNS(servers: leaseDNS, serviceID: info.serviceID)
+            let context = NetworkReconciler.LeaseContext(
+                interfaceName: pair.systemSide,
+                serviceID: info.serviceID,
+                router: info.router,
+                dnsServers: leaseDNS,
+                serial: deviceSerial
+            )
+            NetworkReconciler.shared.activate(.init(
+                context: context,
+                address: info.address,
+                currentAddress: { pair.systemSideIPv4() },
+                invalidated: invalidated
+            ))
+
+            defer { withExtendedLifetime(dns) {} }
+            do {
+                let reachable = try await Connectivity.reachable(interface: pair.systemSide)
+                if !reachable && !isRetry {
+                    DaemonLog.error(.net, "\(pair.systemSide): internet check failed, reconnecting in 5s")
+                }
+                let result = try await Connectivity.result(reachable: reachable, isRetry: isRetry)
+                if pair.systemSideIPv4() == info.address {
+                    if result == .reconnect { return true }
+                    state.withLock { $0.internetReachable = reachable }
+                    if result == .failed {
+                        DaemonLog.error(.net, "\(pair.systemSide): internet check failed after reconnect, keeping local link")
+                    }
+                }
+            } catch {
+                return false
+            }
+
+            guard await iterator.next() != nil, !Task.isCancelled else { return false }
+            DaemonLog.info(.net, "\(pair.systemSide): IPv4 lease lost, recovering DHCP")
+            state.withLock {
+                $0.router = nil
+                $0.internetReachable = nil
+            }
+            // Let configd finish detaching the old IPv4 protocol before reattaching.
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        return false
+    }
+
+    private func acquireLease(_ pair: FethPair) async -> NetConfig.ServiceInfo? {
         for attempt in 1...3 {
+            guard !Task.isCancelled else { return nil }
+            if let service = NetConfig.serviceInfo(pair: pair) { return service }
             NetConfig.startDHCP(interface: pair.systemSide)
-            lease = await NetConfig.waitForLease(pair: pair, timeoutSeconds: 12)
-            if lease != nil { break }
+            if let lease = await NetConfig.waitForLease(pair: pair, timeoutSeconds: 12) { return lease }
+            guard !Task.isCancelled else { return nil }
             DaemonLog.error(.net, "\(pair.systemSide): no DHCP lease within 12s "
                 + "(attempt \(attempt); is tethering active on the device?)")
         }
-        guard let address = lease else { return }
-        DaemonLog.info(.net, "\(pair.systemSide): DHCP lease \(address)")
-
-        guard let info = NetConfig.serviceInfo(interfaceName: pair.systemSide) else {
-            DaemonLog.error(.net, "\(pair.systemSide): no dynamic-store service found for the lease")
-            return
-        }
-
-        let leaseDNS = NetConfig.leaseDNSServers(interface: pair.systemSide)
-        state.withLock { $0.router = info.router }
-
-        // Default route and global DNS are managed continuously, not just at
-        // setup: turning the other uplink off later must promote the tether.
-        let serial = deviceSerial
-        reconciler.activate(context: NetworkReconciler.LeaseContext(
-            interfaceName: pair.systemSide,
-            serviceID: info.serviceID,
-            router: info.router,
-            dnsServers: leaseDNS,
-            mayTakeOver: { UplinkPreference.shared.allowsTakeover(serial: serial) }
-        ))
-
-        if leaseDNS.isEmpty {
-            DaemonLog.error(.net, "\(pair.systemSide): lease carried no DNS servers")
-        } else if NetConfig.globalDNSIncludes(servers: leaseDNS) {
-            DaemonLog.info(.net, "\(pair.systemSide): lease DNS \(leaseDNS.joined(separator: ", ")) active via IPConfiguration")
-        } else if NetConfig.publishDNS(serviceID: info.serviceID, servers: leaseDNS) {
-            state.withLock { $0.publishedDNSServiceID = info.serviceID }
-            DaemonLog.info(.net, "\(pair.systemSide): published DNS \(leaseDNS.joined(separator: ", ")) (fallback path)")
-        } else {
-            DaemonLog.error(.net, "\(pair.systemSide): DNS publication failed; name resolution may not work")
-        }
+        return nil
     }
 
     func currentRouter() -> String? {
@@ -191,15 +218,11 @@ final class FethBackend: NICBackend, @unchecked Sendable {
         let pair = captured.pair
         let bpf = captured.bpf
         let dhcp = captured.dhcpInterface
-        let dnsServiceID = captured.publishedDNSServiceID
 
         // Teardown order: takeover withdrawal and DNS keys before ipconfig
         // NONE, BPF before destroying the interfaces, state-store record last.
-        reconciler.deactivate()
-        if let dnsServiceID {
-            NetConfig.removeDNS(serviceID: dnsServiceID)
-        }
         if let dhcp {
+            NetworkReconciler.shared.deactivate(interfaceName: dhcp)
             NetConfig.stopDHCP(interface: dhcp)
         }
         bpf?.shutdown()

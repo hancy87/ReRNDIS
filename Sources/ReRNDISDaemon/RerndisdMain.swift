@@ -51,7 +51,7 @@ private func runDaemon() -> Never {
     }
     let registry = DeviceRegistry()
     let settings = SettingsStore.load()
-    UplinkPreference.shared.setPreferred(settings.preferredDevice)
+    NetworkReconciler.shared.configure(settings)
     let bootEnabled = settings.autoStartsOnBoot
     if !bootEnabled {
         let applied = DispatchSemaphore(value: 0)

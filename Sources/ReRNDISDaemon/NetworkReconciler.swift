@@ -1,153 +1,150 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The tether service is created by ipconfig as state-only configuration, which
-// primary election never considers. While another uplink (Wi-Fi, Ethernet) is
-// primary that is fine: the tether stays a scoped alternative. The moment no
-// primary exists, unbound sockets lose their default route and the global DNS
-// state goes empty, which shows up as "existing connections limp along, every
-// new connection and lookup fails". This reconciler watches the global IPv4
-// state and installs or withdraws the default route and global DNS accordingly.
 
 import Foundation
-import Synchronization
+import ReRNDISShared
 import SystemConfiguration
 
+/// One queue owns the service ranks and the fallback route across all tethers.
 final class NetworkReconciler: @unchecked Sendable {
+    static let shared = NetworkReconciler()
+
     struct LeaseContext: Sendable {
         let interfaceName: String
         let serviceID: String
         let router: String?
         let dnsServers: [String]
-        var mayTakeOver: @Sendable () -> Bool = { true }
+        let serial: String?
     }
 
-    private struct State {
-        var context: LeaseContext?
-        var tookDefaultRoute = false
-        var publishedGlobalDNS = false
-        var lastOutcome = ""
+    struct ActiveLease: Sendable {
+        let context: LeaseContext
+        let address: String
+        let currentAddress: @Sendable () -> String?
+        let invalidated: AsyncStream<Void>.Continuation
     }
 
     private let queue = DispatchQueue(label: "be.zvz.rerndis.net-reconcile")
-    private let state = Mutex(State())
     private var store: SCDynamicStore?
+    private var configuration: DaemonConfiguration?
+    private var leases: [ActiveLease] = []
+    private var ranks: [String: String] = [:]
+    private var fallback: LeaseContext?
+    private var fallbackDNS: SCDynamicStore?
+    private var failed = false
+    private var currentInterface: String?
 
-    init() {
-        // The store must RETAIN us through the context callbacks: notifications
-        // can still be queued when the owning session tears down, and an
-        // unretained pointer there is a use-after-free (observed as a SIGSEGV
-        // on the reconcile queue). deactivate() breaks the resulting cycle.
-        var context = SCDynamicStoreContext(
-            version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: { info in
-                UnsafeRawPointer(Unmanaged<NetworkReconciler>.fromOpaque(info).retain().toOpaque())
-            },
-            release: { info in
-                Unmanaged<NetworkReconciler>.fromOpaque(info).release()
-            },
-            copyDescription: nil
-        )
-        let callback: SCDynamicStoreCallBack = { _, _, info in
-            guard let info else { return }
-            Unmanaged<NetworkReconciler>.fromOpaque(info).takeUnretainedValue().reconcile()
+    var networkStatus: DaemonStatus.Network {
+        queue.sync { DaemonStatus.Network(interfaceName: currentInterface, priorityFailed: failed) }
+    }
+
+    private init() {
+        let callback: SCDynamicStoreCallBack = { _, _, _ in
+            NetworkReconciler.shared.reconcile()
         }
-        guard let store = SCDynamicStoreCreate(nil, "rerndisd-reconciler" as CFString, callback, &context) else {
-            DaemonLog.error(.net, "reconciler: SCDynamicStore creation failed")
+        let patterns = ["State:/Network/Interface/feth[0-9]+/IPv4", "State:/Network/Service/[^/]+/IPv4"]
+        guard let store = SCDynamicStoreCreate(nil, "rerndisd-reconciler" as CFString, callback, nil),
+              SCDynamicStoreSetNotificationKeys(store, ["State:/Network/Global/IPv4"] as CFArray, patterns as CFArray),
+              SCDynamicStoreSetDispatchQueue(store, queue) else {
+            DaemonLog.error(.net, "could not monitor IPv4 changes")
             return
         }
-        SCDynamicStoreSetNotificationKeys(store, ["State:/Network/Global/IPv4"] as CFArray, nil)
-        SCDynamicStoreSetDispatchQueue(store, queue)
         self.store = store
     }
 
-    func activate(context: LeaseContext) {
-        state.withLock { $0.context = context }
-        queue.async { self.reconcile() }
+    func configure(_ value: DaemonConfiguration) {
+        queue.sync {
+            guard failed || configuration?.networkPriority != value.networkPriority
+                || configuration?.preferredDevice != value.preferredDevice else { return }
+            configuration = value
+            reconcile()
+        }
     }
 
-    func deactivate() {
-        let previous = state.withLock { state -> State in
-            let previous = state
-            state.context = nil
-            state.tookDefaultRoute = false
-            state.publishedGlobalDNS = false
-            state.lastOutcome = ""
-            return previous
+    func activate(_ lease: ActiveLease) {
+        queue.sync {
+            leases.removeAll { $0.context.interfaceName == lease.context.interfaceName }
+            leases.append(lease)
+            reconcile()
         }
-        withdraw(from: previous, reason: "detaching")
-        // Stop deliveries, then drop the store: releasing it releases the
-        // context's retained reference to us, breaking the retain cycle.
-        if let store {
-            SCDynamicStoreSetDispatchQueue(store, nil)
+    }
+
+    func deactivate(interfaceName: String) {
+        queue.sync {
+            leases.removeAll { $0.context.interfaceName == interfaceName }
+            reconcile()
         }
-        store = nil
+    }
+
+    /// IPMonitor elects the primary service and manages its route and DNS.
+    /// Temporary keys disappear on daemon exit and never replace existing keys.
+    private func applyRanks(_ desired: [String: String]) {
+        failed = false
+        guard let store else {
+            failed = !desired.isEmpty
+            return
+        }
+        for (id, rank) in ranks {
+            let key = "State:/Network/Service/\(id)" as CFString
+            let value = SCDynamicStoreCopyValue(store, key) as? [String: String]
+            guard value == ["PrimaryRank": rank] else {
+                ranks[id] = nil
+                continue
+            }
+            guard desired[id] != rank else { continue }
+            if !SCDynamicStoreRemoveValue(store, key) {
+                failed = true
+                continue
+            }
+            ranks[id] = nil
+        }
+        for (id, rank) in desired where ranks[id] == nil {
+            let key = "State:/Network/Service/\(id)" as CFString
+            if SCDynamicStoreAddTemporaryValue(store, key, ["PrimaryRank": rank] as CFDictionary) {
+                ranks[id] = rank
+            } else {
+                failed = true
+                DaemonLog.error(.net, "could not set \(id) primary rank to \(rank): \(SCError())")
+            }
+        }
+    }
+
+    // configd can release feth DHCP when another USB interface disappears.
+    // Remove the old gateway before selecting a fallback, even if USB is still up.
+    static func invalidateLostLeases(_ leases: inout [ActiveLease]) {
+        leases.removeAll { lease in
+            guard lease.currentAddress() != lease.address else { return false }
+            lease.invalidated.yield()
+            return true
+        }
     }
 
     private func reconcile() {
-        guard let context = state.withLock({ $0.context }) else { return }
+        guard let configuration else { return }
+        Self.invalidateLostLeases(&leases)
+        let preference = UplinkPreference(configuration: configuration, leases: leases.map(\.context))
+        applyRanks(preference.ranks)
+
+        // On some systems a DHCP-only service is never elected. Only fill an
+        // empty default route, and yield as soon as macOS elects a service.
         let primary = NetConfig.globalIPv4PrimaryService()
-
-        if primary == nil {
-            guard context.mayTakeOver() else {
-                logOutcome("no primary uplink, but the preferred device owns takeover; staying scoped")
-                return
+        let target = primary == nil ? preference.selected : nil
+        var route = NetConfig.defaultRoute()
+        if let previous = fallback, previous.serviceID != target?.serviceID || route?.interfaceName != previous.interfaceName {
+            fallbackDNS = nil
+            if primary != previous.serviceID, let router = previous.router,
+               route?.interfaceName == previous.interfaceName, route?.gateway == router {
+                NetConfig.deleteDefaultRoute(router: router)
+                route = NetConfig.defaultRoute()
             }
-            var actions: [String] = []
-            state.withLock { current in
-                if let router = context.router, !current.tookDefaultRoute, !NetConfig.hasUnscopedDefaultRoute() {
-                    NetConfig.addDefaultRoute(router: router)
-                    current.tookDefaultRoute = true
-                    actions.append("default via \(router)")
-                }
-                if !current.publishedGlobalDNS, NetConfig.setGlobalDNS(servers: context.dnsServers) {
-                    current.publishedGlobalDNS = true
-                    actions.append("global DNS \(context.dnsServers.joined(separator: ", "))")
-                }
-            }
-            logOutcome("no primary uplink: tether takes over" + (actions.isEmpty ? "" : " (\(actions.joined(separator: "; ")))"))
-        } else if primary == context.serviceID {
-            // The system elected the tether itself; IPMonitor now owns the
-            // global state, so our manual overrides must not shadow it.
-            let previous = clearFlags()
-            withdraw(from: previous, reason: "tether elected primary")
-            logOutcome("tether service is primary; standard election in effect")
-        } else {
-            let previous = clearFlags()
-            withdraw(from: previous, reason: "another uplink is primary")
-            logOutcome("another uplink is primary; tether stays scoped")
+            fallback = nil
         }
-    }
-
-    private func clearFlags() -> State {
-        state.withLock { current in
-            let previous = current
-            current.tookDefaultRoute = false
-            current.publishedGlobalDNS = false
-            return previous
-        }
-    }
-
-    private func withdraw(from previous: State, reason: String) {
-        guard previous.tookDefaultRoute || previous.publishedGlobalDNS else { return }
-        if previous.publishedGlobalDNS {
-            NetConfig.removeGlobalDNS()
-        }
-        if previous.tookDefaultRoute, let router = previous.context?.router {
-            NetConfig.deleteDefaultRoute(router: router)
-        }
-        DaemonLog.info(.net, "withdrew tether takeover (\(reason))")
-    }
-
-    /// Reconciles fire on every global-state churn; only state changes are worth
-    /// a log line.
-    private func logOutcome(_ outcome: String) {
-        let changed = state.withLock { current -> Bool in
-            guard current.lastOutcome != outcome else { return false }
-            current.lastOutcome = outcome
-            return true
-        }
-        if changed {
-            DaemonLog.info(.net, "reconciler: \(outcome)")
-        }
+        currentInterface = route?.interfaceName
+        guard let target, let router = target.router, fallback == nil, route == nil,
+              NetConfig.addDefaultRoute(router: router) else { return }
+        currentInterface = NetConfig.defaultRoute()?.interfaceName
+        guard currentInterface == target.interfaceName else { return }
+        fallback = target
+        fallbackDNS = NetConfig.temporaryDNS(servers: target.dnsServers)
+        DaemonLog.info(.net, "no primary uplink: default via \(target.interfaceName)")
     }
 }

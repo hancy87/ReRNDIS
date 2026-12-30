@@ -57,6 +57,7 @@ let package = Package(
         ),
         .executableTarget(name: "SpikeFeth", dependencies: ["CFeth"]),
         .testTarget(name: "RNDISCoreTests", dependencies: ["RNDISCore"]),
-        .testTarget(name: "ReRNDISAppTests", dependencies: ["ReRNDISApp"]),
+        .testTarget(name: "ReRNDISDaemonTests", dependencies: ["ReRNDISDaemon", "ReRNDISShared"]),
+        .testTarget(name: "ReRNDISAppTests", dependencies: ["ReRNDISApp", "ReRNDISShared"]),
     ]
 )

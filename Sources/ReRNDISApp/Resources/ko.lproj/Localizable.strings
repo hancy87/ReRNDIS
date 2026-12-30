@@ -15,6 +15,16 @@
 "interface.placeholder" = "가상 인터페이스";
 "rates.format" = "내려받기 %@ · 올리기 %@";
 
+"settings.priority" = "네트워크 우선순위";
+"priority.automatic" = "자동";
+"priority.first" = "USB 테더링 우선";
+"priority.backup" = "USB 테더링 보조";
+"priority.failed" = "네트워크 우선순위를 적용하지 못했어요.";
+"network.current" = "현재 연결 (IPv4)";
+"network.usb" = "USB 테더링";
+"network.none" = "기본 경로 없음";
+"installer.upgrade" = "우선순위 설정을 위해 드라이버 업데이트";
+
 "settings.txMode" = "업로드 방식";
 "txmode.ordered" = "순서 우선";
 "txmode.balanced" = "균형";
@@ -30,8 +40,10 @@
 "bench.note" = "테더링 기기와 얼마나 빠르게 연결되어 있는지 확인할 수 있어요.";
 
 "settings.autoStart" = "재부팅 후 자동 시작";
-"settings.notifyConnect" = "새 기기 연결 알림";
+"settings.notifyConnect" = "연결 성공 및 실패 알림";
 "notify.connected.title" = "USB 테더링이 연결됐어요";
+"notify.failed.title" = "USB 테더링 연결에 실패했어요";
+"internet.check.failed" = "인터넷 연결을 확인하지 못했어요";
 
 "device.preferred.help" = "이 기기를 기본 연결로 설정";
 
